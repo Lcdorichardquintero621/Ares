@@ -225,7 +225,7 @@ fun LinksScreen() {
     Column(Modifier.fillMaxSize().padding(12.dp)) {
         OutlinedTextField(
             input, { input = it }, Modifier.fillMaxWidth(), singleLine = true,
-            label = { Text("Enlace o código") }
+            label = { Text("Enlace o código de Downloader") }
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
             Button(
@@ -237,7 +237,7 @@ fun LinksScreen() {
                             val url = LinkDownload.resolve(input)
                             val name = LinkDownload.download(ctx, url)
                             input = ""
-                            "Descargando: $name (mira la notificación)"
+                            "Descargando $name desde ${Uri.parse(url).host} (mira la notificación)"
                         } catch (e: Exception) { "Error: ${e.message}" }
                         busy = false
                     }
