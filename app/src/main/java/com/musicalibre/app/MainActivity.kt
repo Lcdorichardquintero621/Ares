@@ -1,5 +1,6 @@
 package com.musicalibre.app
 
+import android.app.DownloadManager
 import android.net.Uri
 import android.os.Environment
 import android.os.Bundle
@@ -16,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
@@ -215,45 +217,101 @@ fun LinksScreen() {
     var input by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var info by remember { mutableStateOf<FileInfo?>(null) }
+    var dlId by remember { mutableStateOf<Long?>(null) }
+    var dl by remember { mutableStateOf<DlState?>(null) }
     var files by remember { mutableStateOf(listOf<File>()) }
+    val dir = remember { ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) }
     val refresh = {
-        files = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.listFiles()
-            ?.filter { it.isFile }?.sortedByDescending { it.lastModified() } ?: emptyList()
+        files = dir?.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() } ?: emptyList()
     }
     LaunchedEffect(Unit) { refresh() }
+    LaunchedEffect(dlId) {
+        val id = dlId ?: return@LaunchedEffect
+        while (true) {
+            val st = LinkDownload.progress(ctx, id)
+            dl = st
+            if (st.status == DownloadManager.STATUS_SUCCESSFUL) {
+                msg = "Descarga completa"; refresh(); dlId = null; break
+            }
+            if (st.status == DownloadManager.STATUS_FAILED || st.status < 0) {
+                msg = "La descarga falló (código ${st.reason})"; dlId = null; break
+            }
+            delay(700)
+        }
+    }
 
-    Column(Modifier.fillMaxSize().padding(12.dp)) {
-        OutlinedTextField(
-            input, { input = it }, Modifier.fillMaxWidth(), singleLine = true,
-            label = { Text("Enlace o código de Downloader") }
-        )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Button(
-                enabled = input.isNotBlank() && !busy,
-                onClick = {
-                    scope.launch {
-                        busy = true
-                        msg = try {
-                            val url = LinkDownload.resolve(input)
-                            val name = LinkDownload.download(ctx, url)
-                            input = ""
-                            "Descargando $name desde ${Uri.parse(url).host} (mira la notificación)"
-                        } catch (e: Exception) { "Error: ${e.message}" }
-                        busy = false
+    LazyColumn(Modifier.fillMaxSize().padding(12.dp)) {
+        item {
+            OutlinedTextField(
+                input, { input = it }, Modifier.fillMaxWidth(), singleLine = true,
+                label = { Text("Enlace o código de Downloader") }
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Button(
+                    enabled = input.isNotBlank() && !busy,
+                    onClick = {
+                        scope.launch {
+                            busy = true; msg = ""; info = null
+                            try {
+                                info = LinkDownload.inspect(LinkDownload.resolve(input))
+                            } catch (e: Exception) { msg = "Error: ${e.message}" }
+                            busy = false
+                        }
+                    }
+                ) { Text("Buscar") }
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton(onClick = { refresh() }) { Text("Actualizar lista") }
+            }
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
+            if (msg.isNotEmpty()) Text(msg, Modifier.padding(8.dp))
+        }
+        info?.let { i ->
+            item {
+                Card(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text(i.name, fontWeight = FontWeight.Bold)
+                        Text("Tamaño: ${LinkDownload.fmtSize(i.size)}")
+                        Text("Tipo: ${i.mime.ifBlank { "desconocido" }}")
+                        Text("Origen: ${Uri.parse(i.url).host}")
+                        Text("Se guardará en: ${dir?.absolutePath}", style = MaterialTheme.typography.bodySmall)
+                        if (i.note.isNotEmpty()) Text(i.note, color = AresGoldDark, modifier = Modifier.padding(top = 4.dp))
+                        Button(
+                            enabled = i.note.isEmpty() && dlId == null,
+                            onClick = { dlId = LinkDownload.download(ctx, i); msg = "" },
+                            modifier = Modifier.padding(top = 8.dp)
+                        ) { Text("Descargar") }
                     }
                 }
-            ) { Text("Descargar") }
-            Spacer(Modifier.width(8.dp))
-            OutlinedButton(onClick = { refresh() }) { Text("Actualizar lista") }
+            }
         }
-        if (msg.isNotEmpty()) Text(msg, Modifier.padding(8.dp))
-        Text("Descargas:", Modifier.padding(top = 8.dp))
-        LazyColumn {
-            items(files) { f ->
-                Text(
-                    "${f.name} · ${f.length() / 1024} KB",
-                    Modifier.padding(vertical = 4.dp), maxLines = 1
-                )
+        if (dlId != null) {
+            item {
+                val d = dl
+                Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                    if (d != null && d.total > 0) {
+                        LinearProgressIndicator(progress = { d.done.toFloat() / d.total }, modifier = Modifier.fillMaxWidth())
+                    } else LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text(
+                        "${LinkDownload.fmtSize(d?.done ?: 0)} de ${LinkDownload.fmtSize(d?.total ?: 0)}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+        }
+        item { Text("Descargas:", Modifier.padding(top = 12.dp), fontWeight = FontWeight.Bold) }
+        items(files) { f ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(f.name, maxLines = 2)
+                    Text(LinkDownload.fmtSize(f.length()), style = MaterialTheme.typography.bodySmall)
+                }
+                if (f.extension.equals("apk", true)) {
+                    Button(onClick = { LinkDownload.install(ctx, f) }) { Text("Instalar") }
+                } else {
+                    OutlinedButton(onClick = { LinkDownload.open(ctx, f) }) { Text("Abrir") }
+                }
+                TextButton(onClick = { f.delete(); refresh() }) { Text("🗑") }
             }
         }
     }
