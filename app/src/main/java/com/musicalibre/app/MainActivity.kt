@@ -2,6 +2,18 @@ package com.musicalibre.app
 
 import android.app.DownloadManager
 import android.net.Uri
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.core.content.ContextCompat
+import android.util.Log
+import android.os.Build
+import android.content.pm.PackageManager
+import android.Manifest
 import androidx.compose.foundation.background
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.activity.compose.BackHandler
@@ -34,12 +46,12 @@ import java.io.File
 
 class MainActivity : ComponentActivity() {
     private lateinit var player: ExoPlayer
-    private val engine by lazy { TorrentEngine(File(getExternalFilesDir(null), "Torrents")) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Diag.init(this)
         player = ExoPlayer.Builder(this).build()
-        setContent { MaterialTheme(colorScheme = AresColors) { App(player, engine) } }
+        setContent { MaterialTheme(colorScheme = AresColors) { App(player) } }
     }
 
     override fun onDestroy() {
@@ -49,7 +61,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun App(player: ExoPlayer, engine: TorrentEngine) {
+fun App(player: ExoPlayer) {
     var tab by remember { mutableIntStateOf(0) }
     var now by remember { mutableStateOf("") }
     val titles = listOf("Buscar", "Compartir", "Enlaces", "Mi música")
@@ -91,7 +103,7 @@ fun App(player: ExoPlayer, engine: TorrentEngine) {
         Box(Modifier.padding(pad)) {
             when (tab) {
                 0 -> SearchScreen(play)
-                1 -> P2pScreen(engine)
+                1 -> P2pScreen()
                 2 -> LinksScreen()
                 else -> LibraryScreen(play)
             }
@@ -145,21 +157,59 @@ fun SearchScreen(play: (String, String) -> Unit) {
 }
 
 @Composable
-fun P2pScreen(engine: TorrentEngine) {
+fun P2pScreen() {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+    var engine by remember { mutableStateOf<TorrentEngine?>(null) }
     var magnet by remember { mutableStateOf("") }
     var list by remember { mutableStateOf(listOf<TorrentItem>()) }
     var msg by remember { mutableStateOf("") }
+    var log by remember { mutableStateOf(Diag.read()) }
+    var showLog by remember { mutableStateOf(Diag.read().contains("CRASH")) }
+
+    val notifPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
+        msg = "Iniciando motor P2P…"
+        engine = withContext(Dispatchers.IO) {
+            runCatching { Torrents.get(ctx) }
+                .onFailure { Diag.log("Error al iniciar el motor: ${Log.getStackTraceString(it)}") }
+                .getOrNull()
+        }
+        msg = if (engine == null) "No se pudo iniciar el motor P2P (mira el registro)" else ""
+    }
+
+    fun add(block: (TorrentEngine) -> Unit) {
+        val e = engine ?: return
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                TorrentService.start(ctx)
+                block(e)
+            }.onFailure {
+                Diag.log("Error al agregar: ${Log.getStackTraceString(it)}")
+                msg = "Error: ${it.message}"
+            }
+        }
+    }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         uri?.let {
-            runCatching {
-                ctx.contentResolver.openInputStream(it)?.use { s -> engine.addTorrentBytes(s.readBytes()) }
-            }.onFailure { e -> msg = "Error: ${e.message}" }
+            val bytes = runCatching { ctx.contentResolver.openInputStream(it)?.use { s -> s.readBytes() } }.getOrNull()
+            if (bytes == null) msg = "No se pudo leer el archivo" else add { e -> e.addTorrentBytes(bytes) }
         }
     }
-    LaunchedEffect(Unit) {
-        while (true) { list = engine.snapshot(); delay(1000) }
+
+    LaunchedEffect(engine) {
+        val e = engine ?: return@LaunchedEffect
+        while (true) {
+            list = withContext(Dispatchers.Default) { e.snapshot() }
+            if (showLog) log = Diag.read()
+            delay(1000)
+        }
     }
 
     Column(Modifier.fillMaxSize().padding(12.dp)) {
@@ -167,19 +217,36 @@ fun P2pScreen(engine: TorrentEngine) {
             magnet, { magnet = it }, Modifier.fillMaxWidth(), singleLine = true,
             label = { Text("Enlace magnet") }
         )
-        Row {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Button(
-                enabled = magnet.startsWith("magnet:"),
-                onClick = {
-                    runCatching { engine.addMagnet(magnet.trim()); magnet = "" }
-                        .onFailure { e -> msg = "Error: ${e.message}" }
-                }
+                enabled = magnet.trim().startsWith("magnet:") && engine != null,
+                onClick = { val m = magnet.trim(); magnet = ""; add { e -> e.addMagnet(m) } }
             ) { Text("Agregar") }
             Spacer(Modifier.width(8.dp))
-            OutlinedButton(onClick = { picker.launch("*/*") }) { Text("Abrir .torrent") }
+            OutlinedButton(enabled = engine != null, onClick = { picker.launch("*/*") }) { Text(".torrent") }
+            Spacer(Modifier.width(4.dp))
+            TextButton(onClick = { TorrentService.stopAll(ctx); engine = null; list = emptyList(); msg = "Motor detenido. Sal y vuelve a entrar a esta pestaña para reiniciarlo." }) {
+                Text("Detener todo")
+            }
         }
-        if (msg.isNotEmpty()) Text(msg, Modifier.padding(8.dp))
-        Text("Las descargas continúan mientras la app esté abierta.", style = MaterialTheme.typography.bodySmall)
+        if (msg.isNotEmpty()) Text(msg, Modifier.padding(4.dp))
+        Text(
+            "Las descargas siguen en segundo plano con una notificación.",
+            style = MaterialTheme.typography.bodySmall
+        )
+        TextButton(onClick = { showLog = !showLog; log = Diag.read() }) {
+            Text(if (showLog) "Ocultar registro" else "Ver registro")
+        }
+        if (showLog) {
+            Row {
+                OutlinedButton(onClick = { clipboard.setText(AnnotatedString(log)) }) { Text("Copiar") }
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton(onClick = { Diag.clear(); log = "" }) { Text("Limpiar") }
+            }
+            Column(Modifier.fillMaxWidth().height(140.dp).verticalScroll(rememberScrollState())) {
+                Text(log.ifBlank { "(vacío)" }, fontSize = 10.sp)
+            }
+        }
         LazyColumn {
             items(list) { t ->
                 Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
