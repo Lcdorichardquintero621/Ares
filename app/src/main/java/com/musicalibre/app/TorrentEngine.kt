@@ -24,7 +24,8 @@ object Torrents {
     @Volatile private var eng: TorrentEngine? = null
 
     fun get(ctx: Context): TorrentEngine = eng ?: synchronized(this) {
-        eng ?: TorrentEngine(File(ctx.applicationContext.getExternalFilesDir(null), "Torrents")).also { eng = it }
+        // Memoria interna de la app: el motor usa archivos mapeados en memoria (mmap), que fallan en el almacenamiento externo.
+        eng ?: TorrentEngine(File(ctx.applicationContext.filesDir, "Torrents")).also { eng = it }
     }
 
     fun peek(): TorrentEngine? = eng

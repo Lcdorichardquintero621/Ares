@@ -166,6 +166,8 @@ fun P2pScreen() {
     var list by remember { mutableStateOf(listOf<TorrentItem>()) }
     var msg by remember { mutableStateOf("") }
     var log by remember { mutableStateOf(Diag.read()) }
+    var tfiles by remember { mutableStateOf(listOf<File>()) }
+    val troot = remember { File(ctx.filesDir, "Torrents") }
     var showLog by remember { mutableStateOf(Diag.read().contains("CRASH")) }
 
     val notifPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -207,6 +209,9 @@ fun P2pScreen() {
         val e = engine ?: return@LaunchedEffect
         while (true) {
             list = withContext(Dispatchers.Default) { e.snapshot() }
+            tfiles = withContext(Dispatchers.Default) {
+                troot.walkTopDown().filter { it.isFile }.sortedByDescending { it.lastModified() }.toList()
+            }
             if (showLog) log = Diag.read()
             delay(1000)
         }
@@ -231,7 +236,7 @@ fun P2pScreen() {
         }
         if (msg.isNotEmpty()) Text(msg, Modifier.padding(4.dp))
         Text(
-            "Las descargas siguen en segundo plano con una notificación.",
+            "Las descargas siguen en segundo plano con una notificación. Se guardan en la memoria interna de la app y la música aparece en \"Mi música\".",
             style = MaterialTheme.typography.bodySmall
         )
         TextButton(onClick = { showLog = !showLog; log = Diag.read() }) {
@@ -255,6 +260,30 @@ fun P2pScreen() {
                     Text("${t.percent}% · ${t.kbps} KB/s · ${t.state}", style = MaterialTheme.typography.bodySmall)
                 }
             }
+            item {
+                Text("Archivos descargados:", Modifier.padding(top = 12.dp), fontWeight = FontWeight.Bold)
+                if (tfiles.isEmpty()) Text("Aún no hay archivos.", style = MaterialTheme.typography.bodySmall)
+            }
+            items(tfiles) { f ->
+                Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                    Text(f.relativeTo(troot).path, maxLines = 2)
+                    Text(LinkDownload.fmtSize(f.length()), style = MaterialTheme.typography.bodySmall)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (f.extension.equals("apk", true)) {
+                            Button(onClick = { LinkDownload.install(ctx, f) }) { Text("Instalar") }
+                        } else {
+                            OutlinedButton(onClick = { LinkDownload.open(ctx, f) }) { Text("Abrir") }
+                        }
+                        TextButton(onClick = {
+                            scope.launch(Dispatchers.IO) {
+                                val ok = LinkDownload.exportToDownloads(ctx, f)
+                                msg = if (ok) "Copiado a Descargas/Ares" else "No se pudo copiar a Descargas"
+                            }
+                        }) { Text("Guardar en Descargas") }
+                        TextButton(onClick = { f.delete() }) { Text("🗑") }
+                    }
+                }
+            }
         }
     }
 }
@@ -265,8 +294,9 @@ fun LibraryScreen(play: (String, String) -> Unit) {
     val exts = setOf("mp3", "m4a", "ogg", "flac", "wav", "opus", "aac")
     var files by remember { mutableStateOf(listOf<File>()) }
     val refresh = {
-        files = ctx.getExternalFilesDir(null)?.walkTopDown()
-            ?.filter { it.isFile && it.extension.lowercase() in exts }?.toList() ?: emptyList()
+        files = listOfNotNull(ctx.getExternalFilesDir(null), ctx.filesDir).flatMap { root ->
+            root.walkTopDown().filter { it.isFile && it.extension.lowercase() in exts }.toList()
+        }
     }
     LaunchedEffect(Unit) { refresh() }
 

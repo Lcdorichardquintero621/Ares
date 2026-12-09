@@ -2,6 +2,8 @@ package com.musicalibre.app
 
 import android.app.DownloadManager
 import android.content.Context
+import android.provider.MediaStore
+import android.content.ContentValues
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -199,5 +201,25 @@ object LinkDownload {
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             )
         }
+    }
+
+    /** Copia un archivo a Descargas/Ares (visible desde el administrador de archivos). Android 10 o superior. */
+    fun exportToDownloads(ctx: Context, f: File): Boolean {
+        if (Build.VERSION.SDK_INT < 29) return false
+        return runCatching {
+            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase())
+                ?: "application/octet-stream"
+            val v = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, f.name)
+                put(MediaStore.Downloads.MIME_TYPE, mime)
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Ares")
+            }
+            val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v)
+                ?: return@runCatching false
+            ctx.contentResolver.openOutputStream(uri)?.use { out ->
+                f.inputStream().use { it.copyTo(out) }
+            }
+            true
+        }.getOrDefault(false)
     }
 }
