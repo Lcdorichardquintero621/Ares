@@ -207,8 +207,11 @@ fun P2pScreen() {
 
     LaunchedEffect(engine) {
         val e = engine ?: return@LaunchedEffect
+        var lastSummary = ""
         while (true) {
             list = withContext(Dispatchers.Default) { e.snapshot() }
+            val summary = list.joinToString { "${it.name.take(30)} ${it.state} ${it.percent}%" }
+            if (summary != lastSummary && summary.isNotEmpty()) { lastSummary = summary; Diag.log("Estado: $summary") }
             tfiles = withContext(Dispatchers.Default) {
                 troot.walkTopDown().filter { it.isFile }.sortedByDescending { it.lastModified() }.toList()
             }

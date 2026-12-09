@@ -52,7 +52,11 @@ class TorrentEngine(private val dir: File) {
                         is MetadataFailedAlert -> Diag.log("Metadatos fallaron: ${alert.message()}")
                         is TorrentErrorAlert -> Diag.log("Error de torrent: ${alert.message()}")
                         is FileErrorAlert -> Diag.log("Error de archivo: ${alert.message()}")
-                        is ListenFailedAlert -> Diag.log("Error al escuchar el puerto: ${alert.message()}")
+                        is ListenFailedAlert -> Diag.log(
+                            if (alert.message().contains("enum_route"))
+                                "Aviso (inofensivo en Android 11+): no se pudo leer la tabla de rutas de red"
+                            else "Error al escuchar el puerto: ${alert.message()}"
+                        )
                         is TorrentFinishedAlert -> Diag.log("Torrent terminado")
                         else -> {}
                     }
@@ -64,15 +68,19 @@ class TorrentEngine(private val dir: File) {
     }
 
     fun addMagnet(uri: String) {
-        Diag.log("Agregando magnet")
+        Diag.log("Agregando magnet (espacio libre: ${dir.usableSpace / 1048576} MB)")
         dir.mkdirs()
         sm.download(uri, dir, torrent_flags_t())
+        Diag.log("download(magnet) devolvió sin error")
     }
 
     fun addTorrentBytes(bytes: ByteArray) {
-        Diag.log("Agregando archivo .torrent (${bytes.size} bytes)")
         dir.mkdirs()
-        sm.download(TorrentInfo.bdecode(bytes), dir)
+        Diag.log("Agregando archivo .torrent (${bytes.size} bytes, espacio libre: ${dir.usableSpace / 1048576} MB)")
+        val ti = TorrentInfo.bdecode(bytes)
+        Diag.log("Torrent leído: ${ti.name()} · ${ti.numFiles()} archivo(s) · ${ti.totalSize() / 1048576} MB")
+        sm.download(ti, dir)
+        Diag.log("download(.torrent) devolvió sin error")
     }
 
     fun snapshot(): List<TorrentItem> = runCatching {
