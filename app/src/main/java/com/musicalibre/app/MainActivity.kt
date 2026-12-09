@@ -269,7 +269,7 @@ fun P2pScreen() {
             }
             items(tfiles) { f ->
                 Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                    Text(f.relativeTo(troot).path, maxLines = 2)
+                    Text(f.relativeTo(troot).path, maxLines = 4)
                     Text(LinkDownload.fmtSize(f.length()), style = MaterialTheme.typography.bodySmall)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (f.extension.equals("apk", true)) {

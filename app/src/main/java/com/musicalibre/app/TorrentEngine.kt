@@ -3,6 +3,7 @@ package com.musicalibre.app
 import android.content.Context
 import org.libtorrent4j.AlertListener
 import org.libtorrent4j.SessionManager
+import org.libtorrent4j.SettingsPack
 import org.libtorrent4j.TorrentHandle
 import org.libtorrent4j.TorrentInfo
 import org.libtorrent4j.alerts.AddTorrentAlert
@@ -63,8 +64,35 @@ class TorrentEngine(private val dir: File) {
                 }
             }
         })
-        sm.start()
+        startSession()
         Diag.log("Motor: sesión iniciada")
+    }
+
+    /**
+     * Inicia el motor pidiendo, si la librería lo ofrece, un modo de disco que NO usa archivos
+     * mapeados en memoria (mmap). Se hace por reflexión para no depender del nombre exacto del método.
+     */
+    private fun startSession() {
+        try {
+            val cls = Class.forName("org.libtorrent4j.SessionParams")
+            val params = cls.getConstructor(SettingsPack::class.java).newInstance(SettingsPack())
+            val noArg = cls.methods.filter { it.parameterCount == 0 }
+            Diag.log("Opciones de disco: " + noArg.map { it.name }
+                .filter { n -> listOf("posix", "pread", "mmap", "disk", "storage").any { n.contains(it, true) } }
+                .distinct())
+            val pick = noArg.firstOrNull { it.name.contains("posix", true) && it.name.startsWith("set") }
+                ?: noArg.firstOrNull { it.name.contains("pread", true) && it.name.startsWith("set") }
+            if (pick != null) {
+                pick.invoke(params)
+                Diag.log("Disco: usando ${pick.name} (sin mmap)")
+            } else {
+                Diag.log("Disco: no hay opción sin mmap en esta versión; se usa la predeterminada")
+            }
+            sm.javaClass.getMethod("start", cls).invoke(sm, params)
+        } catch (e: Throwable) {
+            Diag.log("Inicio personalizado falló ($e); inicio normal")
+            sm.start()
+        }
     }
 
     fun addMagnet(uri: String) {
