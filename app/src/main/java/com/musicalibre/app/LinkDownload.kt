@@ -118,7 +118,7 @@ object LinkDownload {
         return null
     }
 
-    private fun nameFrom(url: String, disp: String?, mime: String): String {
+    fun nameFrom(url: String, disp: String?, mime: String): String {
         var name: String? = null
         if (disp != null) {
             name = Regex("filename\\*?=(?:UTF-8'')?\"?([^\";]+)\"?", RegexOption.IGNORE_CASE)
@@ -142,13 +142,18 @@ object LinkDownload {
 
     // ---------- 3) Descargar y seguir el progreso ----------
 
-    fun download(ctx: Context, info: FileInfo): Long {
+    fun download(
+        ctx: Context, info: FileInfo,
+        userAgent: String? = null, cookie: String? = null, referer: String? = null
+    ): Long {
         ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let { File(it, info.name).delete() }
         val req = DownloadManager.Request(Uri.parse(info.url))
             .setTitle(info.name)
-            .addRequestHeader("User-Agent", UA)
+            .addRequestHeader("User-Agent", userAgent ?: UA)
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             .setDestinationInExternalFilesDir(ctx, Environment.DIRECTORY_DOWNLOADS, info.name)
+        if (!cookie.isNullOrBlank()) req.addRequestHeader("Cookie", cookie)
+        if (!referer.isNullOrBlank()) req.addRequestHeader("Referer", referer)
         return (ctx.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(req)
     }
 

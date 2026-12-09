@@ -2,6 +2,13 @@ package com.musicalibre.app
 
 import android.app.DownloadManager
 import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.activity.compose.BackHandler
+import android.webkit.WebViewClient
+import android.webkit.WebView
+import android.webkit.WebChromeClient
+import android.webkit.CookieManager
 import android.os.Environment
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -220,6 +227,7 @@ fun LinksScreen() {
     var info by remember { mutableStateOf<FileInfo?>(null) }
     var dlId by remember { mutableStateOf<Long?>(null) }
     var dl by remember { mutableStateOf<DlState?>(null) }
+    var web by remember { mutableStateOf<String?>(null) }
     var files by remember { mutableStateOf(listOf<File>()) }
     val dir = remember { ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) }
     val refresh = {
@@ -241,78 +249,164 @@ fun LinksScreen() {
         }
     }
 
-    LazyColumn(Modifier.fillMaxSize().padding(12.dp)) {
-        item {
-            OutlinedTextField(
-                input, { input = it }, Modifier.fillMaxWidth(), singleLine = true,
-                label = { Text("Enlace o código de Downloader") }
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Button(
-                    enabled = input.isNotBlank() && !busy,
-                    onClick = {
-                        scope.launch {
-                            busy = true; msg = ""; info = null
-                            try {
-                                info = LinkDownload.inspect(LinkDownload.resolve(input))
-                            } catch (e: Exception) { msg = "Error: ${e.message}" }
-                            busy = false
+    Column(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.weight(1f).padding(12.dp)) {
+            item {
+                OutlinedTextField(
+                    input, { input = it }, Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("Enlace o código de Downloader") }
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Button(
+                        enabled = input.isNotBlank() && !busy,
+                        onClick = {
+                            scope.launch {
+                                busy = true; msg = ""; info = null
+                                try {
+                                    info = LinkDownload.inspect(LinkDownload.resolve(input))
+                                } catch (e: Exception) { msg = "Error: ${e.message}" }
+                                busy = false
+                            }
+                        }
+                    ) { Text("Buscar") }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(onClick = { refresh() }) { Text("Actualizar lista") }
+                }
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
+                if (msg.isNotEmpty()) Text(msg, Modifier.padding(8.dp))
+            }
+            info?.let { i ->
+                item {
+                    Card(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                        Column(Modifier.padding(12.dp)) {
+                            Text(i.name, fontWeight = FontWeight.Bold)
+                            Text("Tamaño: ${LinkDownload.fmtSize(i.size)}")
+                            Text("Tipo: ${i.mime.ifBlank { "desconocido" }}")
+                            Text("Origen: ${Uri.parse(i.url).host}")
+                            Text("Se guardará en: ${dir?.absolutePath}", style = MaterialTheme.typography.bodySmall)
+                            if (i.note.isNotEmpty()) {
+                                Text(i.note, color = AresGoldDark, modifier = Modifier.padding(top = 4.dp))
+                            }
+                            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                if (i.note.isEmpty()) {
+                                    Button(
+                                        enabled = dlId == null,
+                                        onClick = { dlId = LinkDownload.download(ctx, i); msg = "" }
+                                    ) { Text("Descargar") }
+                                    Spacer(Modifier.width(8.dp))
+                                    OutlinedButton(onClick = { web = i.url }) { Text("Abrir página") }
+                                } else {
+                                    Button(onClick = { web = i.url }) { Text("Abrir página aquí") }
+                                }
+                            }
                         }
                     }
-                ) { Text("Buscar") }
-                Spacer(Modifier.width(8.dp))
-                OutlinedButton(onClick = { refresh() }) { Text("Actualizar lista") }
+                }
             }
-            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
-            if (msg.isNotEmpty()) Text(msg, Modifier.padding(8.dp))
-        }
-        info?.let { i ->
-            item {
-                Card(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text(i.name, fontWeight = FontWeight.Bold)
-                        Text("Tamaño: ${LinkDownload.fmtSize(i.size)}")
-                        Text("Tipo: ${i.mime.ifBlank { "desconocido" }}")
-                        Text("Origen: ${Uri.parse(i.url).host}")
-                        Text("Se guardará en: ${dir?.absolutePath}", style = MaterialTheme.typography.bodySmall)
-                        if (i.note.isNotEmpty()) Text(i.note, color = AresGoldDark, modifier = Modifier.padding(top = 4.dp))
-                        Button(
-                            enabled = i.note.isEmpty() && dlId == null,
-                            onClick = { dlId = LinkDownload.download(ctx, i); msg = "" },
-                            modifier = Modifier.padding(top = 8.dp)
-                        ) { Text("Descargar") }
+            if (dlId != null) {
+                item {
+                    val d = dl
+                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                        if (d != null && d.total > 0) {
+                            LinearProgressIndicator(progress = { d.done.toFloat() / d.total }, modifier = Modifier.fillMaxWidth())
+                        } else LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text(
+                            "${LinkDownload.fmtSize(d?.done ?: 0)} de ${LinkDownload.fmtSize(d?.total ?: 0)}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
                     }
                 }
             }
-        }
-        if (dlId != null) {
-            item {
-                val d = dl
-                Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                    if (d != null && d.total > 0) {
-                        LinearProgressIndicator(progress = { d.done.toFloat() / d.total }, modifier = Modifier.fillMaxWidth())
-                    } else LinearProgressIndicator(Modifier.fillMaxWidth())
-                    Text(
-                        "${LinkDownload.fmtSize(d?.done ?: 0)} de ${LinkDownload.fmtSize(d?.total ?: 0)}",
-                        style = MaterialTheme.typography.bodySmall
-                    )
+            item { Text("Descargas:", Modifier.padding(top = 12.dp), fontWeight = FontWeight.Bold) }
+            items(files) { f ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(f.name, maxLines = 2)
+                        Text(LinkDownload.fmtSize(f.length()), style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (f.extension.equals("apk", true)) {
+                        Button(onClick = { LinkDownload.install(ctx, f) }) { Text("Instalar") }
+                    } else {
+                        OutlinedButton(onClick = { LinkDownload.open(ctx, f) }) { Text("Abrir") }
+                    }
+                    TextButton(onClick = { f.delete(); refresh() }) { Text("🗑") }
                 }
             }
         }
-        item { Text("Descargas:", Modifier.padding(top = 12.dp), fontWeight = FontWeight.Bold) }
-        items(files) { f ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(f.name, maxLines = 2)
-                    Text(LinkDownload.fmtSize(f.length()), style = MaterialTheme.typography.bodySmall)
+
+        web?.let { pageUrl ->
+            WebPanel(
+                url = pageUrl,
+                onClose = { web = null },
+                onFile = { u, ua, cd, len, mime ->
+                    val fi = FileInfo(u, LinkDownload.nameFrom(u, cd, mime ?: ""), len, mime ?: "")
+                    info = fi
+                    dlId = LinkDownload.download(ctx, fi, ua, CookieManager.getInstance().getCookie(u), pageUrl)
+                    msg = "Descargando ${fi.name}…"
+                    web = null
                 }
-                if (f.extension.equals("apk", true)) {
-                    Button(onClick = { LinkDownload.install(ctx, f) }) { Text("Instalar") }
-                } else {
-                    OutlinedButton(onClick = { LinkDownload.open(ctx, f) }) { Text("Abrir") }
-                }
-                TextButton(onClick = { f.delete(); refresh() }) { Text("🗑") }
-            }
+            )
         }
+    }
+}
+
+@Composable
+fun WebPanel(
+    url: String,
+    onClose: () -> Unit,
+    onFile: (url: String, userAgent: String?, disposition: String?, length: Long, mime: String?) -> Unit
+) {
+    var title by remember { mutableStateOf("") }
+    var progress by remember { mutableIntStateOf(0) }
+    val holder = remember { arrayOfNulls<WebView>(1) }
+
+    BackHandler {
+        val w = holder[0]
+        if (w != null && w.canGoBack()) w.goBack() else onClose()
+    }
+
+    Column(Modifier.fillMaxWidth().fillMaxHeight(0.55f).background(Color.White)) {
+        Row(
+            Modifier.fillMaxWidth().background(AresNavy).padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                title.ifBlank { Uri.parse(url).host ?: "" },
+                color = Color.White, maxLines = 1, modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = { holder[0]?.goBack() }) { Text("◀", color = Color.White) }
+            TextButton(onClick = { holder[0]?.reload() }) { Text("⟳", color = AresGold) }
+            TextButton(onClick = onClose) { Text("✕", color = AresGold) }
+        }
+        if (progress in 1..99) {
+            LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth())
+        }
+        AndroidView(
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            factory = { c ->
+                WebView(c).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.javaScriptCanOpenWindowsAutomatically = false
+                    settings.setSupportMultipleWindows(false)
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView?, request: android.webkit.WebResourceRequest?
+                        ): Boolean {
+                            val u = request?.url?.toString() ?: return true
+                            return !(u.startsWith("http://") || u.startsWith("https://"))
+                        }
+                    }
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onProgressChanged(view: WebView?, newProgress: Int) { progress = newProgress }
+                        override fun onReceivedTitle(view: WebView?, t: String?) { title = t ?: "" }
+                    }
+                    setDownloadListener { u, ua, cd, mime, len -> onFile(u, ua, cd, len, mime) }
+                    loadUrl(url)
+                    holder[0] = this
+                }
+            },
+            onRelease = { it.destroy(); holder[0] = null }
+        )
     }
 }
