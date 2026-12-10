@@ -168,7 +168,7 @@ fun P2pScreen() {
     var log by remember { mutableStateOf(Diag.read()) }
     var tfiles by remember { mutableStateOf(listOf<File>()) }
     val troot = remember { File(ctx.filesDir, "Torrents") }
-    var showLog by remember { mutableStateOf(Diag.read().contains("CRASH")) }
+    var showLog by remember { mutableStateOf(Diag.read().let { it.contains("CRASH") || it.contains("Cierre anterior") }) }
 
     val notifPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
