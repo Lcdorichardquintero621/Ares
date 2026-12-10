@@ -2,6 +2,9 @@ package com.musicalibre.app
 
 import android.app.DownloadManager
 import android.net.Uri
+import androidx.core.content.FileProvider
+import android.content.Intent
+import android.content.Context
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import androidx.compose.ui.unit.sp
@@ -161,6 +164,8 @@ fun P2pScreen() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
+    val prefs = remember { ctx.getSharedPreferences("ares_prefs", Context.MODE_PRIVATE) }
+    var external by remember { mutableStateOf(prefs.getBoolean("torrent_external", true)) }
     var engine by remember { mutableStateOf<TorrentEngine?>(null) }
     var magnet by remember { mutableStateOf("") }
     var list by remember { mutableStateOf(listOf<TorrentItem>()) }
@@ -172,7 +177,24 @@ fun P2pScreen() {
 
     val notifPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
-    LaunchedEffect(Unit) {
+    // Envía un magnet o un .torrent a otra app de torrents instalada (por ejemplo µTorrent).
+    fun handOff(uri: Uri, mime: String?) {
+        val i = Intent(Intent.ACTION_VIEW).apply {
+            if (mime != null) setDataAndType(uri, mime) else data = uri
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        msg = try {
+            ctx.startActivity(i)
+            Diag.log("Enviado a otra app de torrents")
+            "Enviado a tu app de torrents"
+        } catch (e: Exception) {
+            "No encontré una app de torrents instalada"
+        }
+    }
+
+    // El motor integrado solo se inicia si apagas la opción de usar otra app.
+    LaunchedEffect(external) {
+        if (external || engine != null) return@LaunchedEffect
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -201,10 +223,29 @@ fun P2pScreen() {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         uri?.let {
             val bytes = runCatching { ctx.contentResolver.openInputStream(it)?.use { s -> s.readBytes() } }.getOrNull()
-            if (bytes == null) msg = "No se pudo leer el archivo" else add { e -> e.addTorrentBytes(bytes) }
+            if (bytes == null) {
+                msg = "No se pudo leer el archivo"
+            } else if (external) {
+                runCatching {
+                    val dir = File(ctx.cacheDir, "torrents").apply { mkdirs() }
+                    val f = File(dir, "enviado-${System.currentTimeMillis()}.torrent")
+                    f.writeBytes(bytes)
+                    handOff(FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", f), "application/x-bittorrent")
+                }.onFailure { e -> msg = "Error: ${e.message}" }
+            } else {
+                add { e -> e.addTorrentBytes(bytes) }
+            }
         }
     }
 
+    LaunchedEffect(Unit) {
+        while (true) {
+            tfiles = withContext(Dispatchers.Default) {
+                troot.walkTopDown().filter { it.isFile }.sortedByDescending { it.lastModified() }.toList()
+            }
+            delay(2000)
+        }
+    }
     LaunchedEffect(engine) {
         val e = engine ?: return@LaunchedEffect
         var lastSummary = ""
@@ -212,34 +253,49 @@ fun P2pScreen() {
             list = withContext(Dispatchers.Default) { e.snapshot() }
             val summary = list.joinToString { "${it.name.take(30)} ${it.state} ${it.percent}%" }
             if (summary != lastSummary && summary.isNotEmpty()) { lastSummary = summary; Diag.log("Estado: $summary") }
-            tfiles = withContext(Dispatchers.Default) {
-                troot.walkTopDown().filter { it.isFile }.sortedByDescending { it.lastModified() }.toList()
-            }
             if (showLog) log = Diag.read()
             delay(1000)
         }
     }
 
+    val canAdd = external || engine != null
+
     Column(Modifier.fillMaxSize().padding(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Usar mi app de torrents (recomendado)", Modifier.weight(1f))
+            Switch(checked = external, onCheckedChange = {
+                external = it
+                prefs.edit().putBoolean("torrent_external", it).apply()
+                msg = ""
+            })
+        }
         OutlinedTextField(
             magnet, { magnet = it }, Modifier.fillMaxWidth(), singleLine = true,
             label = { Text("Enlace magnet") }
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
             Button(
-                enabled = magnet.trim().startsWith("magnet:") && engine != null,
-                onClick = { val m = magnet.trim(); magnet = ""; add { e -> e.addMagnet(m) } }
-            ) { Text("Agregar") }
+                enabled = magnet.trim().startsWith("magnet:") && canAdd,
+                onClick = {
+                    val m = magnet.trim()
+                    magnet = ""
+                    if (external) handOff(Uri.parse(m), null) else add { e -> e.addMagnet(m) }
+                }
+            ) { Text(if (external) "Enviar" else "Agregar") }
             Spacer(Modifier.width(8.dp))
-            OutlinedButton(enabled = engine != null, onClick = { picker.launch("*/*") }) { Text(".torrent") }
-            Spacer(Modifier.width(4.dp))
-            TextButton(onClick = { TorrentService.stopAll(ctx); engine = null; list = emptyList(); msg = "Motor detenido. Sal y vuelve a entrar a esta pestaña para reiniciarlo." }) {
-                Text("Detener todo")
+            OutlinedButton(enabled = canAdd, onClick = { picker.launch("*/*") }) { Text(".torrent") }
+            if (!external) {
+                Spacer(Modifier.width(4.dp))
+                TextButton(onClick = {
+                    TorrentService.stopAll(ctx); engine = null; list = emptyList()
+                    msg = "Motor detenido. Apaga y enciende el interruptor para reiniciarlo."
+                }) { Text("Detener todo") }
             }
         }
         if (msg.isNotEmpty()) Text(msg, Modifier.padding(4.dp))
         Text(
-            "Las descargas siguen en segundo plano con una notificación. Se guardan en la memoria interna de la app y la música aparece en \"Mi música\".",
+            if (external) "Ares envía el enlace a tu app de torrents (por ejemplo µTorrent), que hace la descarga."
+            else "Motor integrado (experimental): las descargas siguen en segundo plano con una notificación y se guardan en la memoria interna de la app.",
             style = MaterialTheme.typography.bodySmall
         )
         TextButton(onClick = { showLog = !showLog; log = Diag.read() }) {
@@ -263,9 +319,11 @@ fun P2pScreen() {
                     Text("${t.percent}% · ${t.kbps} KB/s · ${t.state}", style = MaterialTheme.typography.bodySmall)
                 }
             }
-            item {
-                Text("Archivos descargados:", Modifier.padding(top = 12.dp), fontWeight = FontWeight.Bold)
-                if (tfiles.isEmpty()) Text("Aún no hay archivos.", style = MaterialTheme.typography.bodySmall)
+            if (tfiles.isNotEmpty() || !external) {
+                item {
+                    Text("Archivos del motor integrado:", Modifier.padding(top = 12.dp), fontWeight = FontWeight.Bold)
+                    if (tfiles.isEmpty()) Text("Aún no hay archivos.", style = MaterialTheme.typography.bodySmall)
+                }
             }
             items(tfiles) { f ->
                 Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
